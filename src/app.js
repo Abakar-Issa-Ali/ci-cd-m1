@@ -7,7 +7,7 @@ function addition(a, b) {
 
 app.get("/", (req, res) => {
   res.json({
-    message: "Welcome to the CI/CD M1 project !",
+    message: "Bonjour depuis le projet CI/CD M1 !",
     env: process.env.APP_ENV || "dev",           // dev ou prod (choisi par Docker)
     version: process.env.APP_VERSION || "local",
   });
