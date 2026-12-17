@@ -1,0 +1,26 @@
+name: CI/CD                      # le nom affiché dans l'onglet Actions
+
+on:                              # QUAND le robot se réveille
+  push:
+    branches: [main]             # à chaque push sur main
+    tags: ["v*"]                 # ou quand on crée un tag v1.0.0, v2.1.0...
+
+jobs:
+  test:                          # job 1 : le contrôle qualité
+    name: Tests
+    runs-on: ubuntu-latest       # GitHub prête un ordinateur Linux tout neuf
+    steps:
+      - name: Recuperer le code
+        uses: actions/checkout@v5      # copie ton dépôt sur cet ordinateur
+
+      - name: Installer Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm                   # garde les paquets pour aller plus vite
+
+      - name: Installer les dependances
+        run: npm ci
+
+      - name: Lancer les tests
+        run: npm test                  # si un test échoue, la pipeline s'arrête ici
