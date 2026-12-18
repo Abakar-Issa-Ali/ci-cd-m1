@@ -1,37 +1,57 @@
-name: CI/CD                      
+name: CI/CD
 
-on:                             
+# QUAND le robot se reveille
+on:
   push:
-    branches: [main]             
-    tags: ["v*"]                 
+    branches: [main]          # a chaque push sur main  -> image dev
+    tags: ["v*"]              # a chaque tag v1.0.0...  -> image prod
 
 jobs:
-  test:                          # job 1 : le contrôle qualité
+  # ---------- JOB 1 : le controle qualite ----------
+  test:
     name: Tests
-    runs-on: ubuntu-latest       # GitHub prête un ordinateur Linux tout neuf
+    runs-on: ubuntu-latest
+    outputs:
+      erreur: ${{ steps.erreur.outputs.texte }}
     steps:
       - name: Recuperer le code
-        uses: actions/checkout@v5      # copie le dépôt
+        uses: actions/checkout@v5
 
       - name: Installer Node.js
         uses: actions/setup-node@v5
         with:
           node-version: 24
-          cache: npm                   # garde les paquets pour aller plus vite
+          cache: npm
 
       - name: Installer les dependances
         run: npm ci
 
       - name: Lancer les tests
-        run: npm test                  # si un test échoue, la pipeline s'arrête ici
+        # si un test echoue, la pipeline s'arrete ici
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee test.log
 
-  build-push:                          # job 2 : fabriquer et livrer la boîte
+      - name: Garder la raison de l'echec (pour Google Chat)
+        id: erreur
+        if: failure()
+        run: |
+          {
+            echo "texte<<FIN"
+            tail -n 20 test.log
+            echo "FIN"
+          } >> "$GITHUB_OUTPUT"
+
+  # ---------- JOB 2 : fabriquer et livrer la boite ----------
+  build-push:
     name: Build et push Docker
     runs-on: ubuntu-latest
-    needs: test                        # attend que les tests soient verts
+    needs: test                        # seulement si les tests sont verts
     permissions:
       contents: read
       packages: write                  # autorise l'envoi sur GHCR
+    outputs:
+      tags: ${{ steps.meta.outputs.tags }}
     steps:
       - name: Recuperer le code
         uses: actions/checkout@v5
@@ -77,107 +97,40 @@ jobs:
             APP_ENV=${{ steps.env.outputs.app_env }}
             APP_VERSION=${{ github.ref_name }}
 
-name: CI/CD                      
-
-on:                             
-  push:
-    branches: [main]             
-    tags: ["v*"]                 
-
-jobs:
-  test:                          # job 1 : le contrôle qualité
-    name: Tests
-    runs-on: ubuntu-latest       # GitHub prête un ordinateur Linux tout neuf
-    steps:
-      - name: Recuperer le code
-        uses: actions/checkout@v5      # copie le dépôt
-
-      - name: Installer Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm                   # garde les paquets pour aller plus vite
-
-      - name: Installer les dependances
-        run: npm ci
-
-      - name: Lancer les tests
-        run: npm test                  # si un test échoue, la pipeline s'arrête ici
-
-  build-push:                          # job 2 : fabriquer et livrer la boîte
-    name: Build et push Docker
-    runs-on: ubuntu-latest
-    needs: test                        # attend que les tests soient verts
-    permissions:
-      contents: read
-      packages: write                  # autorise l'envoi sur GHCR
-    steps:
-      - name: Recuperer le code
-        uses: actions/checkout@v5
-
-      - name: Choisir dev ou prod
-        id: env
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            echo "app_env=prod" >> "$GITHUB_OUTPUT"
-          else
-            echo "app_env=dev" >> "$GITHUB_OUTPUT"
-          fi
-          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-
-      - name: Se connecter a GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Calculer les etiquettes de l'image
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ steps.env.outputs.image }}
-          tags: |
-            type=raw,value=dev,enable={{is_default_branch}}
-            type=sha,prefix=dev-,enable={{is_default_branch}}
-            type=semver,pattern={{version}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-
-      - name: Preparer Docker
-        uses: docker/setup-buildx-action@v3
-
-      - name: Construire et envoyer l'image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          build-args: |
-            APP_ENV=${{ steps.env.outputs.app_env }}
-            APP_VERSION=${{ github.ref_name }}
-
-  notify:                              # job 3 : prévenir l'équipe
+  # ---------- JOB 3 : prevenir l'equipe ----------
+  notify:
     name: Notification Google Chat
     runs-on: ubuntu-latest
-    needs: [test, build-push]          # attend la fin des 2 autres jobs
-    if: always()                       # tourne MÊME si un job a échoué
+    needs: [test, build-push]
+    if: always()
     steps:
       - name: Envoyer le message
         env:
           WEBHOOK: ${{ secrets.GOOGLE_CHAT_WEBHOOK }}
           TEST: ${{ needs.test.result }}
           BUILD: ${{ needs.build-push.result }}
+          ERREUR: ${{ needs.test.outputs.erreur }}
+          TAGS: ${{ needs.build-push.outputs.tags }}
         run: |
+          if [ -z "$WEBHOOK" ]; then
+            echo "Secret GOOGLE_CHAT_WEBHOOK absent : pas de notification."
+            exit 0
+          fi
           if [ "$TEST" = "success" ] && [ "$BUILD" = "success" ]; then
             STATUT="✅ SUCCES"
+            DETAIL="Image : ${TAGS//$'\n'/, }"
           else
-            STATUT="❌ ECHEC (tests : $TEST, build/push : $BUILD)"
+            STATUT="❌ ECHEC"
+            DETAIL="Tests : $TEST | Build/Push : $BUILD"
+            if [ -n "$ERREUR" ]; then
+              DETAIL="$DETAIL"$'\n'"Raison :"$'\n'"$ERREUR"
+            fi
           fi
           LOGS="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           TEXTE="*Pipeline CI/CD : $STATUT*
-          Version : $GITHUB_REF_NAME
           Depot : $GITHUB_REPOSITORY ($GITHUB_REF_NAME)
           Commit : ${GITHUB_SHA::7} par $GITHUB_ACTOR
+          $DETAIL
           Logs : $LOGS"
           jq -n --arg text "$TEXTE" '{text: $text}' \
             | curl -sS -X POST -H "Content-Type: application/json" -d @- "$WEBHOOK"
